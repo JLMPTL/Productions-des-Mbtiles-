@@ -1,0 +1,121 @@
+import os
+import processing
+from qgis.core import (
+    QgsProject,
+    QgsRectangle,
+    QgsVectorLayer,
+    QgsCoordinateTransform,
+    QgsProcessingFeedback,
+)
+from qgis.utils import iface
+
+# ==============================
+# 📂 PARAMÈTRES GÉNÉRAUX
+# ==============================
+
+dossier_sortie = r"C:/Users/Terminal User Access/Documents/BCR/PROVINCE/B_1501/Mbtiles"  # Modifiez ici le chemin d'accès du dossier de sortie
+
+
+
+zoom_min = 15   # plus petit = plus "loin" [0–25]
+zoom_max = 19   # plus grand = plus "près" [0–25]
+
+tile_format = 0       # 0 = PNG, 1 = JPG
+jpg_quality = 80
+metatile_size = 4
+dpi = 96
+background_color = "0,0,0,0"  # transparent si PNG
+
+marge_mm = 10           # marge de 10 mm autour de chaque couche
+
+
+# ==============================
+# 🔧 PRÉPARATION
+# ==============================
+
+os.makedirs(dossier_sortie, exist_ok=True)
+
+project = QgsProject.instance()
+canvas = iface.mapCanvas()
+ms = canvas.mapSettings()
+
+# 🔎 Filtrer les couches GeoJSON
+vector_layers = []
+for lyr in project.mapLayers().values():
+    if not isinstance(lyr, QgsVectorLayer):
+        continue
+    src = lyr.source().lower()
+    provider = lyr.providerType().lower()
+    if ".geojson" in src or ".json" in src or "geojson" in provider:
+        vector_layers.append(lyr)
+
+if not vector_layers:
+    raise Exception(
+        "Aucune couche GeoJSON ouverte. Importe au moins un GeoJSON "
+        "et relance le script."
+    )
+
+total = len(vector_layers)
+
+feedback = QgsProcessingFeedback()
+feedback.pushInfo("Début de la génération des MBTiles pour {} couches GeoJSON...".format(total))
+
+results = []
+completed = 0
+
+for layer in vector_layers:
+    layer_name = layer.name()
+    safe_name = "".join(c for c in layer_name if c not in r'\\/:*?"<>|')
+    nom_mbtiles = f"{safe_name}.mbtiles"
+    chemin_mbtiles = os.path.join(dossier_sortie, nom_mbtiles)
+
+    # 1️⃣ Emprise + marge
+    layer_extent = layer.extent()
+
+    if layer.crs() != ms.destinationCrs():
+        tr = QgsCoordinateTransform(layer.crs(), ms.destinationCrs(), project)
+        layer_extent = tr.transformBoundingBox(layer_extent)
+
+    mm_per_pixel = ms.outputDpi() / 25.4
+    map_units_per_pixel = ms.mapUnitsPerPixel()
+    pixels_for_10mm = marge_mm * mm_per_pixel
+    marge_units = pixels_for_10mm * map_units_per_pixel
+
+    rect = QgsRectangle(layer_extent)
+    rect.grow(marge_units)
+    extent = rect
+
+    crs = ms.destinationCrs()
+    extent_str = f"{extent.xMinimum()},{extent.xMaximum()},{extent.yMinimum()},{extent.yMaximum()} [{crs.authid()}]"
+
+    params = {
+        'EXTENT': extent_str,
+        'ZOOM_MIN': zoom_min,
+        'ZOOM_MAX': zoom_max,
+        'TILE_FORMAT': tile_format,
+        'QUALITY': jpg_quality,
+        'BACKGROUND_COLOR': background_color,
+        'DPI': dpi,
+        'METATILESIZE': metatile_size,
+        'ANTIALIAS': True,
+        'OUTPUT_FILE': chemin_mbtiles
+    }
+
+    feedback.pushInfo(f"  → Génération MBTiles pour {layer_name} ...")
+    result = processing.run("qgis:tilesxyzmbtiles", params, feedback=feedback)
+
+    output_path = result.get('OUTPUT_FILE', chemin_mbtiles)
+    results.append(output_path)
+
+    completed += 1
+    pct = int(completed / total * 100)
+    iface.statusBarIface().showMessage(
+        f"Génération MBTiles : {completed}/{total} couches ({pct} %)"
+    )
+
+iface.statusBarIface().clearMessage()
+
+feedback.pushInfo("✅ Génération terminée !")
+feedback.pushInfo(f"   Nombre total de fichiers MBTiles créés : {len(results)}")
+for path in results:
+    feedback.pushInfo("   → " + path)
